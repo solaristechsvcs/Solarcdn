@@ -108,7 +108,11 @@ export async function createApp(config, db, options={}) {
   await fs.rm(path.join(root,req.params.id),{force:true});res.sendStatus(204);
  }));
  // Serve only a public shell here; account data always requires API authentication.
- app.get(['/', '/login', '/register', '/dashboard', '/staff', '/admin'],(_req,res)=>{
+ app.get('/register',(_req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.sendFile(fileURLToPath(new URL('../public/register.html',import.meta.url)));
+ });
+ app.get(['/', '/login', '/dashboard', '/staff', '/admin'],(_req,res)=>{
   res.set('Cache-Control','no-store');
   res.sendFile(fileURLToPath(new URL('../public/index.html',import.meta.url)));
  });
