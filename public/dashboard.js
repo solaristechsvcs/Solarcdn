@@ -28,12 +28,12 @@ function signedIn(value){
  if(!value){currentUser=null;page=1;userPage=1;
   for(const id of ['files','users-list','admins-list','owners-list'])$(id).replaceChildren();
   $('identity').textContent='';$('bytes').textContent='0 B';$('count').textContent='0 files stored';
-  $('upload-form').reset();showLogin(location.pathname==='/register');
+  $('upload-form').reset();showLogin(location.pathname.replace(/\/$/,'')==='/register');
  }
 $('dashboard').hidden=!value;$('logout').hidden=!value;$('login').hidden=value;if(!value){$('admin-section').hidden=true;$('users-section').hidden=true;}}
 async function api(url,options={}){
  const response=await fetch(url,{credentials:'same-origin',cache:'no-store',...options,headers:{'X-SolarCDN-Request':'1',...options.headers}});
- if(response.status===401){signedIn(false);if(!['/','/login','/register'].includes(location.pathname))history.replaceState(null,'','/login');}
+ if(response.status===401 && url!=='/api/auth/login'){if(!['/','/login','/register'].includes(location.pathname))history.replaceState(null,'','/login');signedIn(false);}
  if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Request failed. Please try again.');}
  return response.status===204?null:response.json();
 }
@@ -64,7 +64,7 @@ async function init(){const data=await api('/api/auth/me');maxUpload=data.maxUpl
  $('role-help').textContent=['admin','owner'].includes(data.user.role)?'Manage your files and account roles below.':data.user.role==='staff'?'Staff access · Manage your own public files.':'Manage your own public files.';
  await load();$('admin-section').hidden=!data.user.isOwner;if(data.user.isOwner)await loadAdmins();$('users-section').hidden=!['admin','owner'].includes(data.user.role);if(!$('users-section').hidden){userPage=1;await loadUsers();}}
 $('login-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;notice('');try{const form=new FormData(event.target);await api('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(form))});event.target.reset();page=1;await init();$('dashboard-heading').focus();}catch(e){notice(e.message);}finally{button.disabled=false;}};
-$('register-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;const password=event.target.elements.password.value;if(new TextEncoder().encode(password).length>72){notice('Password must be at most 72 UTF-8 bytes.');event.target.elements.password.focus();return;}button.disabled=true;notice('');try{const data=await api('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(event.target)))});const email=event.target.elements.email.value.trim();event.target.reset();history.replaceState(null,'','/login');showLogin(false);$('login-form').elements.email.value=email;$('login-form').elements.password.focus();notice(data.message);}catch(e){notice(e.message);}finally{button.disabled=false;}};
+$('register-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;const password=event.target.elements.password.value;if(new TextEncoder().encode(password).length>72){notice('Password must be at most 72 UTF-8 bytes.');event.target.elements.password.focus();return;}button.disabled=true;notice('');try{const data=await api('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(event.target)))});const email=event.target.elements.email.value.trim();event.target.reset();notice(data.message+' Select Sign in when you are ready.');}catch(e){notice(e.message);}finally{button.disabled=false;}};
 $('users-previous').onclick=()=>{userPage--;loadUsers().catch(e=>notice(e.message));};
 $('users-next').onclick=()=>{userPage++;loadUsers().catch(e=>notice(e.message));};
 $('upload-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;const file=event.target.elements.file.files[0];if(!file)return;if(file.size>maxUpload){notice('File exceeds '+format(maxUpload)+'.');return;}button.disabled=true;notice('Uploading…');try{await api('/api/assets',{method:'POST',body:new FormData(event.target)});event.target.reset();page=1;await load();notice('File uploaded. Its public URL is ready to copy.');}catch(e){notice(e.message);}finally{button.disabled=false;}};
@@ -90,7 +90,7 @@ $('admin-form').onsubmit=async event=>{
 };
 const authErrors={state:'Discord sign-in expired or could not be verified. Please try again.',cancelled:'Discord sign-in was cancelled.',access:'Your Discord account has not been granted access. Ask an owner to add your Discord user ID.',provider:'Discord sign-in failed. Please try again.',disabled:'Discord sign-in is not configured.'};
 const authError=new URLSearchParams(location.search).get('auth_error');
-showLogin(location.pathname==='/register');
+showLogin(location.pathname.replace(/\/$/,'')==='/register');
 if(authError){notice(authErrors[authError]||'Discord sign-in failed.');history.replaceState(null,'','/');}
 api('/api/auth/providers').then(data=>{$('discord-login').hidden=!data.discord;}).catch(e=>notice(e.message));
 init().catch(e=>{if(e.message!=='Please sign in')notice(e.message);});
