@@ -98,8 +98,13 @@ export async function createApp(config, db, options={}) {
   if(!uuid.test(req.params.id)) return res.sendStatus(404);
   const [[asset]]=await db.execute('SELECT mime_type FROM assets WHERE id=?',[req.params.id]);
   if(!asset) return res.sendStatus(404);
-  res.set({'Cross-Origin-Resource-Policy':'cross-origin','Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600'});
-  res.sendFile(req.params.id,{root,dotfiles:'deny'},err=>{if(err) next(err);});
+  const imageTypes=new Set(['image/png','image/jpeg','image/gif','image/webp']);
+  const isImage=imageTypes.has(asset.mime_type);
+  if(!isImage&&asset.mime_type!=='application/pdf')return res.sendStatus(415);
+  // Public, validated media only: permit anonymous cross-origin embedding.
+  // Keep Helmet's nosniff and the sandbox CSP, including for PDF documents.
+  res.set({'Cross-Origin-Resource-Policy':'cross-origin','Access-Control-Allow-Origin':'*','Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600','X-SolarCDN-Asset-Policy':'public-media-v2'});
+  res.sendFile(req.params.id,{root,dotfiles:'deny',cacheControl:false},err=>{if(err&&!res.headersSent){res.removeHeader('Access-Control-Allow-Origin');res.removeHeader('X-SolarCDN-Asset-Policy');res.set({'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});}if(err) next(err);});
  }));
  app.delete('/api/assets/:id',auth,wrap(async(req,res)=>{
   if(!uuid.test(req.params.id)) return res.status(404).json({error:'File not found'});
