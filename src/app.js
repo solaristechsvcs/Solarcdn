@@ -98,7 +98,7 @@ export async function createApp(config, db, options={}) {
   if(!uuid.test(req.params.id)) return res.sendStatus(404);
   const [[asset]]=await db.execute('SELECT mime_type FROM assets WHERE id=?',[req.params.id]);
   if(!asset) return res.sendStatus(404);
-  res.set({'Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600'});
+  res.set({'Cross-Origin-Resource-Policy':'cross-origin','Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600'});
   res.sendFile(req.params.id,{root,dotfiles:'deny'},err=>{if(err) next(err);});
  }));
  app.delete('/api/assets/:id',auth,wrap(async(req,res)=>{
