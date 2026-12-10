@@ -38,14 +38,14 @@ async function browser(path='/login',role='user'){
  return {elements,location,calls,expire(){expired=true;},submit:async id=>elements.get(id).onsubmit({preventDefault(){},submitter:{},target:elements.get(id)})};
 }
 
-test('registration hands off email, clears password, and exposes sign-in',async()=>{
+test('registration stays on its page, clears the form, and prompts for sign-in',async()=>{
  const b=await browser('/register');
  assert.equal(b.elements.get('registration').hidden,false);
  assert.equal(b.elements.get('login-form').hidden,true);
  await b.submit('register-form');
- assert.equal(b.location.pathname,'/login');
- assert.equal(b.elements.get('login-form').hidden,false);
- assert.equal(b.elements.get('login-form').elements.email.value,'new@example.test');
+ assert.equal(b.location.pathname,'/register');
+ assert.equal(b.elements.get('login-form').hidden,true);
+ assert.equal(b.elements.get('register-form').elements.email.value,'');
  assert.equal(b.elements.get('register-form').elements.password.value,'');
  assert.match(b.elements.get('notice').textContent,/Sign in/);
 });

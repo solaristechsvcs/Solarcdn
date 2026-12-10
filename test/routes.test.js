@@ -72,3 +72,61 @@ test('HTTPS login cookies, generic errors, expiry, CSRF and throttling',async()=
   assert.equal((await login({email:user.email,password})).status,429);
  }finally{await new Promise(r=>server.close(r));await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('public media headers are scoped to files and missing data is diagnosed safely',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'solarcdn-media-'));
+ const id='1722ac27-288d-48e9-8756-29668c9f5ea4';
+ let tableMissing=false;
+ const db={async execute(){
+  if(tableMissing)throw Object.assign(new Error("Table 'private_db.assets' doesn't exist"),{
+   code:'ER_NO_SUCH_TABLE',sql:'sensitive query',sqlMessage:"Table 'private_db.assets' doesn't exist"
+  });
+  return [[{mime_type:'image/png'}]];
+ }};
+ const logs=t.mock.method(console,'error',()=>{});
+ const app=await createApp({jwtSecret:'x'.repeat(48),publicBaseUrl:'https://cdn.example.test',storageDir:root},db);
+ const server=app.listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ t.after(async()=>{
+  await new Promise(resolve=>server.close(resolve));
+  await fs.rm(root,{recursive:true,force:true});
+ });
+ const base='http://127.0.0.1:'+server.address().port;
+ const asset=base+'/assets/'+id;
+ const file=path.join(root,id);
+ await fs.writeFile(file,Buffer.from([137,80,78,71,13,10,26,10]));
+ for(const method of ['GET','HEAD']){
+  const res=await fetch(asset,{method,headers:{Origin:'https://embed.example.test'}});
+  assert.equal(res.status,200);
+  assert.equal(res.headers.get('content-type'),'image/png');
+  assert.equal(res.headers.get('cross-origin-resource-policy'),'cross-origin');
+  assert.equal(res.headers.get('access-control-allow-origin'),'*');
+  assert.equal(res.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(res.headers.get('x-solarcdn-asset-policy'),'public-media-v2');
+  assert.equal(res.headers.get('cache-control'),'public,max-age=3600');
+  assert.match(res.headers.get('content-security-policy'),/^sandbox/);
+  await res.arrayBuffer();
+ }
+ await fs.unlink(file);
+ for(const method of ['GET','HEAD']){
+  const res=await fetch(asset,{method});
+  assert.equal(res.status,404);
+  assert.equal(res.headers.get('access-control-allow-origin'),null);
+  assert.equal(res.headers.get('x-solarcdn-asset-policy'),null);
+  assert.equal(res.headers.get('cross-origin-resource-policy'),'same-origin');
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  if(method==='GET')assert.deepEqual(await res.json(),{error:'File not found'});
+ }
+ assert.equal(JSON.parse(logs.mock.calls[0].arguments[0]).assetPath,file);
+ tableMissing=true;
+ const failed=await fetch(asset);
+ assert.equal(failed.status,500);
+ assert.deepEqual(await failed.json(),{error:'Internal server error'});
+ const log=logs.mock.calls.at(-1).arguments[0];
+ assert.equal(JSON.parse(log).table,'assets');
+ assert.doesNotMatch(log,/private_db|sensitive query/);
+ const privateRoute=await fetch(base+'/api/assets',{headers:{Origin:'https://embed.example.test'}});
+ assert.equal(privateRoute.status,401);
+ assert.equal(privateRoute.headers.get('cross-origin-resource-policy'),'same-origin');
+ assert.equal(privateRoute.headers.get('access-control-allow-origin'),null);
+});

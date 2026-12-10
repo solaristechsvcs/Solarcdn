@@ -1,5 +1,6 @@
 import {configureAccounts} from './accounts.js';
 import {configureDiscord} from './discord.js';
+import {logError} from './diagnostics.js';
 import express from 'express';
 import helmet from 'helmet';
 import multer from 'multer';
@@ -95,6 +96,7 @@ export async function createApp(config, db, options={}) {
   res.json({assets:assets.map(a=>({...a,url:base+'/assets/'+a.id})),usage,page,pageSize:50});
  }));
  app.get('/assets/:id',wrap(async(req,res,next)=>{
+  res.set('Cache-Control','no-store');
   if(!uuid.test(req.params.id)) return res.sendStatus(404);
   const [[asset]]=await db.execute('SELECT mime_type FROM assets WHERE id=?',[req.params.id]);
   if(!asset) return res.sendStatus(404);
@@ -104,7 +106,20 @@ export async function createApp(config, db, options={}) {
   // Public, validated media only: permit anonymous cross-origin embedding.
   // Keep Helmet's nosniff and the sandbox CSP, including for PDF documents.
   res.set({'Cross-Origin-Resource-Policy':'cross-origin','Access-Control-Allow-Origin':'*','Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600','X-SolarCDN-Asset-Policy':'public-media-v2'});
-  res.sendFile(req.params.id,{root,dotfiles:'deny',cacheControl:false},err=>{if(err&&!res.headersSent){res.removeHeader('Access-Control-Allow-Origin');res.removeHeader('X-SolarCDN-Asset-Policy');res.set({'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});}if(err) next(err);});
+  res.sendFile(req.params.id,{root,dotfiles:'deny',cacheControl:false},err=>{
+   if(!err)return;
+   if(!res.headersSent){
+    res.removeHeader('Access-Control-Allow-Origin');
+    res.removeHeader('X-SolarCDN-Asset-Policy');
+    res.removeHeader('Content-Type');
+    res.set({'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});
+    if(['ENOENT','ENOTDIR','EISDIR'].includes(err.code)||err.status===404){
+     logError('asset_file_missing',err,{assetPath:path.join(root,req.params.id)});
+     return res.status(404).json({error:'File not found'});
+    }
+   }
+   next(err);
+  });
  }));
  app.delete('/api/assets/:id',auth,wrap(async(req,res)=>{
   if(!uuid.test(req.params.id)) return res.status(404).json({error:'File not found'});
@@ -122,10 +137,11 @@ export async function createApp(config, db, options={}) {
   res.sendFile(fileURLToPath(new URL('../public/index.html',import.meta.url)));
  });
  app.use(express.static(fileURLToPath(new URL('../public/',import.meta.url)),{index:'index.html'}));
- app.use((err,req,res,next)=>{
-  if(res.headersSent) return next(err);
-  const status=err instanceof multer.MulterError?400:err.status===400?400:err.status===404?404:500;
-  console.error(err.code||err.name);
+ app.use((err,req,res,_next)=>{
+  logError('request_failed',err,{method:req.method,route:req.route?.path});
+  if(res.headersSent){res.destroy();return;}
+  const status=err instanceof multer.MulterError||err.status===400?400:
+   err.code!=='ENOENT'&&err.status===404?404:500;
   res.status(status).json({error:status===400?'Invalid request or upload exceeds the allowed size':status===404?'File not found':'Internal server error'});
  });
  return app;
