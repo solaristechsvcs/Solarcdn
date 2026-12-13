@@ -13,6 +13,7 @@ export async function migrateDatabase(db) {
    throw Object.assign(new Error('Select the existing SolarCDN database or import schema.sql for a fresh installation'),{code:'MISSING_CORE_TABLES',missingTables});
   }
   await migrateRoles(db);
+  await db.query('CREATE TABLE IF NOT EXISTS asset_recovery (asset_id CHAR(36) PRIMARY KEY, content LONGBLOB NOT NULL, FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE)');
   const discordTables=['discord_accounts','discord_admins'];
   if(discordTables.some(table=>!tables.has(table))){
    const sql=await fs.readFile(new URL('../discord-schema.sql',import.meta.url),'utf8');
