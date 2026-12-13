@@ -84,9 +84,14 @@ export async function createApp(config, db, options={}) {
   const mime=detectedType(req.file.buffer);
   if(!mime||mime!==req.file.mimetype) return res.status(415).json({error:'Supported files: PNG, JPEG, GIF, WebP and PDF. File contents must match the type.'});
   const id=crypto.randomUUID();const sha=crypto.createHash('sha256').update(req.file.buffer).digest('hex');
-  await fs.writeFile(path.join(root,id),req.file.buffer,{flag:'wx'});
-  try {await db.execute('INSERT INTO assets(id,owner_id,original_name,mime_type,byte_size,sha256) VALUES(?,?,?,?,?,?)',[id,req.user.id,req.file.originalname.slice(0,255),mime,req.file.size,sha]);}
-  catch(e){await fs.rm(path.join(root,id),{force:true});throw e;}
+  const connection=await db.getConnection();
+  try {
+   await connection.beginTransaction();
+   await connection.execute('INSERT INTO assets(id,owner_id,original_name,mime_type,byte_size,sha256) VALUES(?,?,?,?,?,?)',[id,req.user.id,req.file.originalname.slice(0,255),mime,req.file.size,sha]);
+   await connection.execute('INSERT INTO asset_recovery(asset_id,content) VALUES(?,?)',[id,req.file.buffer]);
+   await connection.commit();
+  }catch(e){await connection.rollback();throw e;}finally{connection.release();}
+  try{await fs.writeFile(path.join(root,id),req.file.buffer,{flag:'wx'});}catch(e){logError('asset_cache_write_failed',e,{assetPath:path.join(root,id)});}
   res.status(201).json({id,url:base+'/assets/'+id});
  }));
  app.get('/api/assets',auth,wrap(async(req,res)=>{
@@ -98,7 +103,7 @@ export async function createApp(config, db, options={}) {
  app.get('/assets/:id',wrap(async(req,res,next)=>{
   res.set('Cache-Control','no-store');
   if(!uuid.test(req.params.id)) return res.sendStatus(404);
-  const [[asset]]=await db.execute('SELECT mime_type FROM assets WHERE id=?',[req.params.id]);
+  const [[asset]]=await db.execute('SELECT mime_type,sha256,byte_size FROM assets WHERE id=?',[req.params.id]);
   if(!asset) return res.sendStatus(404);
   const imageTypes=new Set(['image/png','image/jpeg','image/gif','image/webp']);
   const isImage=imageTypes.has(asset.mime_type);
@@ -106,20 +111,27 @@ export async function createApp(config, db, options={}) {
   // Public, validated media only: permit anonymous cross-origin embedding.
   // Keep Helmet's nosniff and the sandbox CSP, including for PDF documents.
   res.set({'Cross-Origin-Resource-Policy':'cross-origin','Access-Control-Allow-Origin':'*','Content-Type':asset.mime_type,'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'public,max-age=3600','X-SolarCDN-Asset-Policy':'public-media-v2'});
-  res.sendFile(req.params.id,{root,dotfiles:'deny',cacheControl:false},err=>{
-   if(!err)return;
-   if(!res.headersSent){
-    res.removeHeader('Access-Control-Allow-Origin');
-    res.removeHeader('X-SolarCDN-Asset-Policy');
-    res.removeHeader('Content-Type');
-    res.set({'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});
-    if(['ENOENT','ENOTDIR','EISDIR'].includes(err.code)||err.status===404){
-     logError('asset_file_missing',err,{assetPath:path.join(root,req.params.id)});
-     return res.status(404).json({error:'File not found'});
-    }
-   }
-   next(err);
-  });
+  const file=path.join(root,req.params.id);
+  let local;
+  try{local=await fs.readFile(file);}catch(e){if(!['ENOENT','ENOTDIR','EISDIR'].includes(e.code))logError('asset_cache_read_failed',e,{assetPath:file});}
+  const valid=b=>Buffer.isBuffer(b)&&b.length===Number(asset.byte_size)&&crypto.createHash('sha256').update(b).digest('hex')===asset.sha256;
+  if(valid(local)){
+   // Lazily protect existing assets, without replacing an existing recovery copy.
+   try{await db.execute('INSERT IGNORE INTO asset_recovery(asset_id,content) VALUES(?,?)',[req.params.id,local]);}catch(e){logError('asset_recovery_backfill_failed',e,{assetPath:file});}
+   return res.send(local);
+  }
+  const [[backup]]=await db.execute('SELECT content FROM asset_recovery WHERE asset_id=?',[req.params.id]);
+  if(valid(backup?.content)){
+   console.log(JSON.stringify({event:'asset_served_from_recovery',assetId:req.params.id}));
+   return res.send(backup.content);
+  }
+  res.removeHeader('Access-Control-Allow-Origin');
+  res.removeHeader('X-SolarCDN-Asset-Policy');
+  res.removeHeader('Content-Type');
+  res.set({'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});
+  logError('asset_file_missing',Object.assign(new Error('No valid asset copy'),{code:'ENOENT'}),{assetPath:file});
+  return res.status(404).json({error:'File not found'});
+
  }));
  app.delete('/api/assets/:id',auth,wrap(async(req,res)=>{
   if(!uuid.test(req.params.id)) return res.status(404).json({error:'File not found'});
